@@ -409,12 +409,10 @@ class BuildEnvironment(private val context: Context, private val rootfs: String,
             return 255
         }
 
-        val stderrBuilder = StringBuilder()
+        val buildOutputBuilder = StringBuilder()
         val captureOutputHandler: (Int, String) -> Unit = { type, line ->
-            if (type == OUTPUT_STDERR) {
-                synchronized(stderrBuilder) {
-                    stderrBuilder.appendLine(line)
-                }
+            synchronized(buildOutputBuilder) {
+                buildOutputBuilder.appendLine(line)
             }
             outputHandler(type, line)
         }
@@ -428,10 +426,43 @@ class BuildEnvironment(private val context: Context, private val rootfs: String,
 
         var result = executeGradleInternal(gradleArgs, workDir, captureOutputHandler)
 
-        val stderr = stderrBuilder.toString()
-        if (result == 0 && stderr.contains("BUILD FAILED")) {
+        val buildOutput = buildOutputBuilder.toString()
+        if (result == 0 && buildOutput.contains("BUILD FAILED")) {
             // Sometimes Gradle builds fail, but it still gives an exit code of 0.
             result = 1
+        }
+
+        // Godot's copyAndRenameBinary task writes the finished APK directly to
+        // shared storage. On Android 11+, proot's ordinary filesystem copy can
+        // be denied even though GABE has SAF access to the project directory.
+        // If compilation succeeded and only that final copy failed, perform the
+        // copy through Android's ContentResolver instead.
+        if (result != 0 && buildOutput.contains(":copyAndRenameBinary FAILED")) {
+            val copyFailure = Regex(
+                "Could not copy file ['\"]([^'\"]+\\.apk)['\"] to ['\"]([^'\"]+\\.apk)['\"]",
+                RegexOption.IGNORE_CASE
+            ).find(buildOutput)
+
+            if (copyFailure != null) {
+                val sourceInContainer = copyFailure.groupValues[1]
+                val destinationOnDevice = copyFailure.groupValues[2]
+                val sourceRelative = sourceInContainer.removePrefix("/project/")
+                val sourceArtifact = File(workDir, sourceRelative)
+                val normalizedProjectPath = projectPath.trimEnd('/')
+                val relativeDestination = destinationOnDevice
+                    .removePrefix(normalizedProjectPath)
+                    .trimStart('/')
+                val projectTreeUri = FileUtils.getProjectTreeUri(context, projectPath)
+
+                if (projectTreeUri != null && relativeDestination.isNotBlank() &&
+                    FileUtils.copyFileToTree(context, sourceArtifact, projectTreeUri, relativeDestination)) {
+                    outputHandler(OUTPUT_INFO, "> Gradle built the APK successfully; copied it to shared storage using Android's file access API.")
+                    outputHandler(OUTPUT_INFO, "> APK saved: $destinationOnDevice")
+                    result = 0
+                } else {
+                    outputHandler(OUTPUT_STDERR, "GABE could not save the APK through Android's folder permission. Please reselect the project folder and retry.")
+                }
+            }
         }
 
         return result
