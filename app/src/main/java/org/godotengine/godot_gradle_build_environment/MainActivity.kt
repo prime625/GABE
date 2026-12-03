@@ -43,11 +43,18 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         Utils.createNotificationChannel(this)
 
-        if (BuildConfig.FLAVOR == "picoos" || BuildConfig.FLAVOR == "horizonos") {
+        // Gradle runs inside proot and may need to copy the generated APK to a
+        // user-selected/shared-storage path. On Android 11+, legacy storage
+        // flags do not grant this access; request the special all-files access.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             requestManageStoragePermission()
-        } else {
-            requestNotificationPermission()
+        } else if (BuildConfig.FLAVOR == "picoos" || BuildConfig.FLAVOR == "horizonos") {
+            requestManageStoragePermission()
+        } else if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            permissionRequestLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
+
+        requestNotificationPermission()
 
         setContent {
             GodotGradleBuildEnvironmentTheme {
