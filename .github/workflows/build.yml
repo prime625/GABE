@@ -40,21 +40,8 @@ jobs:
         run: |
           ./gradlew assembleDebug
 
-      - name: Decode keystore
-        if: github.ref == 'refs/heads/main'
-        run: |
-          echo "${{ secrets.KEYSTORE }}" | base64 -d > /tmp/release.keystore
-
-      - name: Build release APK and AAB
-        if: github.ref == 'refs/heads/main'
-        env:
-          GABE_RELEASE_KEYSTORE_FILE: /tmp/release.keystore
-          GABE_RELEASE_STORE_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
-          GABE_RELEASE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          GABE_RELEASE_KEY_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
-        run: |
-          ./gradlew assembleRelease bundleAndroidRelease
-
+      # Upload debug builds first so they remain available even if release
+      # signing is not configured or a release build fails.
       - name: Upload debug artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -64,8 +51,29 @@ jobs:
             app/build/outputs/apk/horizonos/debug/
             app/build/outputs/apk/picoos/debug/
 
+      # Release signing is optional while testing. Enable it later by adding
+      # the repository variable BUILD_RELEASE=true and valid signing secrets.
+      - name: Decode keystore
+        if: github.ref == 'refs/heads/main' && vars.BUILD_RELEASE == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE }}
+        run: |
+          test -n "$KEYSTORE_BASE64" || { echo "KEYSTORE secret is empty"; exit 1; }
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > /tmp/release.keystore
+          test -s /tmp/release.keystore || { echo "Decoded keystore is empty"; exit 1; }
+
+      - name: Build release APK and AAB
+        if: github.ref == 'refs/heads/main' && vars.BUILD_RELEASE == 'true'
+        env:
+          GABE_RELEASE_KEYSTORE_FILE: /tmp/release.keystore
+          GABE_RELEASE_STORE_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          GABE_RELEASE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          GABE_RELEASE_KEY_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          ./gradlew assembleRelease bundleAndroidRelease
+
       - name: Upload release artifacts
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && vars.BUILD_RELEASE == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: release-artifacts
