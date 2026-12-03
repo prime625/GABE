@@ -48,6 +48,54 @@ object FileUtils {
         return true
     }
 
+
+    /**
+     * Copies a build artifact to a location inside a user-authorized SAF tree.
+     * This is used as a fallback when Gradle's own File.copyTo() cannot write
+     * to Android shared storage on scoped-storage devices.
+     */
+    fun copyFileToTree(
+        context: Context,
+        source: File,
+        treeUri: Uri,
+        relativeDestination: String
+    ): Boolean {
+        if (!source.isFile) {
+            Log.e(TAG, "Build artifact does not exist: ${source.absolutePath}")
+            return false
+        }
+
+        return try {
+            val root = DocumentFile.fromTreeUri(context, treeUri)
+                ?: throw IOException("Invalid destination directory permission")
+            val parts = relativeDestination.trim('/').split('/').filter { it.isNotBlank() }
+            if (parts.isEmpty()) throw IOException("Invalid destination filename")
+
+            var destinationDir = root
+            for (part in parts.dropLast(1)) {
+                destinationDir = destinationDir.findFile(part)?.takeIf { it.isDirectory }
+                    ?: destinationDir.createDirectory(part)
+                    ?: throw IOException("Could not create destination folder: $part")
+            }
+
+            val fileName = parts.last()
+            destinationDir.findFile(fileName)?.delete()
+            val destination = destinationDir.createFile(
+                if (fileName.endsWith(".apk", ignoreCase = true)) "application/vnd.android.package-archive" else "application/octet-stream",
+                fileName
+            ) ?: throw IOException("Could not create destination file: $fileName")
+
+            context.contentResolver.openOutputStream(destination.uri, "w")?.use { output ->
+                source.inputStream().use { input -> input.copyTo(output, 32 * 1024) }
+            } ?: throw IOException("Could not open destination file for writing")
+
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "SAF artifact copy failed: ${e.message}", e)
+            false
+        }
+    }
+
     /**
      * Recursively calculates the total size of a directory in bytes.
      */
